@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Test Unreal Bloom Select</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+    </style>
+</head>
+<body>
+<script type="module">
+  import * as THREE from '../lib/178/three.module.js'
+  import {OrbitControls} from "../lib/jsm/OrbitControls.js"
+  import quadVert from './shaders/quad.vert.glsl.js';
+  import updateFrag from './shaders/update.frag.glsl.js';
+
+  // webgl_framebuffer_texture webgl_rtt
+  function getJSON(url, callback) {
+      const xhr = new XMLHttpRequest();
+      xhr.responseType = 'json';
+      xhr.open('get', url, true);
+      xhr.onload = function () {
+          if (xhr.status >= 200 && xhr.status < 300) {
+              callback(xhr.response);
+          } else {
+              throw new Error(xhr.statusText);
+          }
+      };
+      xhr.send();
+  }
+
+  const renderer = new THREE.WebGLRenderer( { antialias: false } );
+  renderer.setPixelRatio( window.devicePixelRatio );
+  renderer.setSize( window.innerWidth, window.innerHeight );
+  renderer.autoClear = true;
+  renderer.setClearColor( '#fff', 1 );
+  document.body.appendChild( renderer.domElement );
+  const gl = renderer.getContext()
+
+  const scene = new THREE.Scene();
+
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const camera = new THREE.PerspectiveCamera( 45, width / height, 0.01, 200 );
+  camera.position.set( 0, 0, 1.42 );
+  camera.up.set(0, 0, 1);
+  camera.lookAt( 0, 0, 0 );
+
+  const sceneRTT = new THREE.Scene();
+
+  const controls = new OrbitControls( camera, renderer.domElement );
+  // controls.maxPolarAngle = Math.PI * 0.5;
+  controls.minDistance = 0.01;
+  controls.maxDistance = 100;
+  // controls.addEventListener( 'change', render );
+
+  scene.add( new THREE.AxesHelper(2000) )
+
+  const planeGeometry = new THREE.PlaneGeometry( 1, 1, 1 );
+  const planeMaterial = new THREE.MeshBasicMaterial( {wireframe: false, color: 0xffffff, side: THREE.DoubleSide } );
+  const planeMesh = new THREE.Mesh( planeGeometry, planeMaterial );
+  scene.add(planeMesh);
+  planeMesh.position.set( 0, 0, -0.5 );
+
+  // getJSON('./assets/ne_110m_coastline.geojson', function (data) {
+  //     const positions = [];
+  //     const geometry = new THREE.BufferGeometry();
+  //     const material = new THREE.LineBasicMaterial( { color: '#fff' } );
+  //     for (let i = 0; i < data.features.length; i++) {
+  //         const line = data.features[i].geometry.coordinates;
+  //         for (let j = 0; j < line.length; j++) {
+  //             const x = (line[j][0] + 180) * 2 / 360;
+  //             const y = (line[j][1] + 90) * 1 / 180;
+  //             // const coord = [x, y]
+  //             // console.log(coord)
+  //             positions.push(x, y, 0)
+  //             if (j && j < line.length - 1) {
+  //                 positions.push(x, y, 0)
+  //             }
+  //         }
+  //     }
+  //     geometry.setAttribute( 'position', new THREE.Float32BufferAttribute( positions, 3 ) );
+  //     const contours = new THREE.LineSegments(geometry, material );
+  //     contours.position.set( -1, -0.5, 0 );
+  //     scene.add( contours );
+  // });
+
+  const windFiles = {
+      0: '2016112000',
+      6: '2016112006',
+      12: '2016112012',
+      18: '2016112018',
+      24: '2016112100',
+      30: '2016112106',
+      36: '2016112112',
+      42: '2016112118',
+      48: '2016112200'
+  };
+
+  async function updateWind(name) {
+      return new Promise( ( resolve, reject ) => {
+          getJSON('./assets/wind/' + windFiles[name] + '.json', function (windData) {
+              const windImage = new Image();
+              windData.image = windImage;
+              windImage.src = './assets/wind/' + windFiles[name] + '.png';
+              windImage.onload = function () {
+
+                  resolve(windData);
+              };
+          });
+      })
+  }
+  const windFileKey = 0
+  const windData = await updateWind(windFileKey)
+  console.log(windData)
+
+  const particleRes = 256
+  const _numParticles = particleRes * particleRes;
+
+  const particleState = new Uint8Array(_numParticles * 4);
+  for (let i = 0; i < particleState.length; i++) {
+      particleState[i] = Math.floor(Math.random() * 256); // randomize the initial particle positions
+  }
+  const pointsArr = new Float32Array(_numParticles * 3);
+  for (let i = 0; i < pointsArr.length; i++) {
+      pointsArr[i] = 0;
+  }
+  const pointsBuffer = new THREE.Float32BufferAttribute(pointsArr, 3)
+  const particleIndices = new Float32Array(_numParticles);
+  for (let i = 0; i < _numParticles; i++) {
+      particleIndices[i] = i;
+  }
+  const particleIndexBuffer = new THREE.Float32BufferAttribute(particleIndices, 1)
+
+  const opt = {
+      magFilter: THREE.NearestFilter,
+      minFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: false
+  }
+  const particleStateTarget0 = new THREE.WebGLRenderTarget( particleRes, particleRes, opt );
+  const particleStateTarget1 = new THREE.WebGLRenderTarget( particleRes, particleRes, opt );
+  const particleInitialStateTexture = new THREE.DataTexture(particleState, particleRes, particleRes, THREE.RGBAFormat, THREE.UnsignedByteType);
+  particleInitialStateTexture.minFilter = THREE.NearestFilter;
+  particleInitialStateTexture.magFilter = THREE.NearestFilter;
+  particleInitialStateTexture.needsUpdate = true;
+  particleStateTarget0.texture = particleInitialStateTexture;
+  // particleStateTarget0.texture.image.data = particleState;
+  // particleStateTarget0.texture.image.width = particleRes;
+  // particleStateTarget0.texture.image.height = particleRes;
+  // particleStateTarget0.texture.needsUpdate = true;
+  // particleStateTarget0.texture.isDataTexture = true;
+  // particleStateTarget0.texture.unpackAlignment = 1;
+
+  const windTexture = new THREE.Texture(windData.image);
+  windTexture.magFilter = THREE.LinearFilter;
+  windTexture.minFilter = THREE.LinearFilter;
+  windTexture.wrapS = THREE.ClampToEdgeWrapping;
+  windTexture.wrapT = THREE.ClampToEdgeWrapping;
+  windTexture.format = THREE.RGBAFormat;
+  windTexture.needsUpdate = true;
+  const WindParam = {
+      fadeOpacity: 0.996, // how fast the particle trails fade on each frame
+      speedFactor: 0.25, // how fast the particles move
+      dropRate: 0.003, // how often the particles move to a random place
+      dropRateBump: 0.01, // drop rate increase relative to individual particle speed
+  }
+
+  const plane = new THREE.PlaneGeometry( window.innerWidth, window.innerHeight );
+
+  const materialUpdate = new THREE.ShaderMaterial( {
+      uniforms: {
+          u_particles: { value: particleStateTarget0.texture },
+          u_particles_res: { value: particleRes },
+          u_wind_res: { value: {x: windData.width, y: windData.height} },
+          u_wind: { value: windTexture },
+          u_wind_min: { value: {x: windData.uMin, y: windData.vMin} },
+          u_wind_max: { value: {x: windData.uMax, y: windData.vMax} },
+          u_speed_factor: { value: WindParam.speedFactor },
+          u_drop_rate: { value: WindParam.dropRate },
+          u_drop_rate_bump: { value: WindParam.dropRateBump },
+          u_rand_seed: { value: Math.random() },
+
+      },
+      depthTest: false,
+      depthWrite: false,
+      transparent: false,
+      vertexShader: quadVert,
+      fragmentShader: updateFrag
+  })
+  // copy from three.js\examples\jsm\postprocessing\Pass.js
+  const cameraRTT = new THREE.OrthographicCamera( - 1, 1, 1, - 1, 0, 1 );
+  class FullscreenTriangleGeometry extends THREE.BufferGeometry {
+      constructor() {
+          super();
+          this.setAttribute( 'position', new THREE.Float32BufferAttribute( [ - 1, 3, 0, - 1, - 1, 0, 3, - 1, 0 ], 3 ) );
+          this.setAttribute( 'uv', new THREE.Float32BufferAttribute( [ 0, 2, 0, 0, 2, 0 ], 2 ) );
+      }
+  }
+  const _geometry = new FullscreenTriangleGeometry()
+  // end copy from
+  const quad2 = new THREE.Mesh( _geometry, materialUpdate );
+  sceneRTT.add( quad2 );
+
+  function findRenderTargetNot(texture) {
+      const targets = [particleStateTarget0, particleStateTarget1]
+      return targets.find(target => target.texture !== texture);
+  }
+  function drawUpdateParticles() {
+      const target = findRenderTargetNot(materialUpdate.uniforms.u_particles.value)
+      renderer.setRenderTarget( target );
+      // renderer.clear();
+      renderer.render( sceneRTT, cameraRTT );
+      materialUpdate.uniforms.u_rand_seed.value = Math.random();
+      materialUpdate.uniforms.u_particles.value = findRenderTargetNot(materialUpdate.uniforms.u_particles.value).texture;
+  }
+  planeMaterial.map = particleStateTarget0.texture
+
+  const pointsWindGeo = new THREE.BufferGeometry();
+  pointsWindGeo.setAttribute('a_index', particleIndexBuffer)
+  pointsWindGeo.setAttribute('position', pointsBuffer)
+
+  function animate() {
+
+      drawUpdateParticles()
+
+      renderer.setRenderTarget( null )
+      // renderer.clear()
+      renderer.render( scene, camera )
+      requestAnimationFrame(animate)
+  }
+  animate()
+</script>
+</body>
+</html>
